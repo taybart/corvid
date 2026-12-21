@@ -267,27 +267,18 @@ export class ws {
       }
     }
     this.ws = new WebSocket(this.url)
-    this.backoff = 100
     this.ws.addEventListener('open', () => {
-      const rl = this.recursion_level
-      this.log.debug(`on open: reconnected(${rl})`)
+      this.log.debug(`on open: connected(${this.recursion_level})`)
       this.is_connected = true
-
-      if (!this.ws) return
-
-      for (let key in this.event_listeners) {
-        this.event_listeners[key].forEach((cb) => {
-          if (this.ws) {
-            this.log.debug(`adding listener(${rl}): ${key} `)
-            this.ws.addEventListener(key, cb)
-          }
-        })
-      }
+      // only a successful connection resets this, otherwise it never grows
+      this.backoff = 100
     })
     this.ws.addEventListener('close', () => {
       this.log.debug('connection closed')
 
       this.is_connected = false
+      if (!this.should_reconnect) return
+
       this.backoff = Math.min(this.backoff * 2, this.max_timeout)
       this.log.debug(`backoff: ${this.backoff} `)
       this.reconnect_timer = window.setTimeout(
@@ -300,7 +291,17 @@ export class ws {
         this.backoff + 50 * Math.random(), // add jitter to avoid thundering herd
       )
     })
-    this.ws.addEventListener('error', this.log.error)
+    this.ws.addEventListener('error', (e) => this.log.error(e))
+
+    // Carry listeners over to the new socket. This has to happen before it
+    // opens (listeners added during 'open' miss that event), and after our own
+    // handlers so is_connected is already set when callbacks run.
+    for (let key in this.event_listeners) {
+      this.event_listeners[key].forEach((cb) => {
+        this.log.debug(`adding listener(${this.recursion_level}): ${key} `)
+        this.ws!.addEventListener(key, cb)
+      })
+    }
   }
   send(data: any) {
     if (!this.is_connected || !this.ws) {
@@ -337,14 +338,12 @@ export class ws {
     this.ws.addEventListener(event, cb)
   }
   close() {
+    this.should_reconnect = false
     if (this.reconnect_timer) {
       clearTimeout(this.reconnect_timer)
+      this.reconnect_timer = null
     }
-    if (!this.is_connected || !this.ws) {
-      return
-    }
-    this.should_reconnect = false
-    this.ws.close()
+    this.ws?.close()
   }
 }
 
@@ -356,18 +355,16 @@ export class refresh {
     this.url = url
   }
   listen() {
-    const socket = new ws(this.url)
-    if (socket) {
-      socket.on('open', () => {
-        if (this.should_reload) {
-          location.reload()
-        }
-      })
-      socket.on('close', () => {
-        this.should_reload = true
-        setTimeout(this.listen, 500)
-      })
-    }
+    const socket = new ws(this.url) // reconnects on its own
+    socket.max_timeout = 500 // keep retries quick so reloads are too
+    socket.on('open', () => {
+      if (this.should_reload) {
+        location.reload()
+      }
+    })
+    socket.on('close', () => {
+      this.should_reload = true
+    })
   }
 }
 
