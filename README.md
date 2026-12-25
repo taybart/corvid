@@ -102,7 +102,7 @@ dom.ready(() => {
 ### Network
 
 ```js
-import { network } '@taybart/corvid'
+import { network } from '@taybart/corvid'
 
 // create an api client
 const api = network.create({
@@ -127,7 +127,7 @@ const { username } = await api.do({
 ### Styles
 
 ```js
-import { style } '@taybart/corvid'
+import { style } from '@taybart/corvid'
 
 // query css media prefers-color-scheme
 if (style.isDarkMode()) {
