@@ -1,6 +1,6 @@
 {
   "name": "@taybart/corvid",
-  "version": "0.2.10",
+  "version": "0.2.11",
   "type": "module",
   "sideEffects": false,
   "license": "BSD-3-Clause",

@@ -2,25 +2,36 @@
 // Based on the original JavaScript implementation by Kazuhiko Arase
 // Modernized with ES6 syntax and TypeScript types
 
-import { QRCodeGenerator } from './qr-generator'
+import { encode } from './qr-generator'
+import { QRErrorCorrectLevel } from './qr-utils'
 import { el } from '../dom.ts'
 
 export interface QRCodeConfig {
   text: string
+  /** width and height of the code in css pixels, including the quiet zone (default 200) */
   size?: number
   fill?: string | GradientFill
+  /** null for transparent (default '#fff') */
   background?: string | null
   ecLevel?: 'L' | 'M' | 'Q' | 'H'
   minVersion?: number
   maxVersion?: number
+  /** corner rounding, 0 to 0.5 modules (default 0.5) */
   radius?: number
+  /** margin in whole modules, scanners expect at least 4 (default 4) */
   quiet?: number
+  /** offset in css pixels, the canvas grows to fit */
   left?: number
   top?: number
+  /** canvas pixels per css pixel (default devicePixelRatio) */
+  scale?: number
+  /** accessible name for the canvas (default 'QR code') */
+  label?: string
 }
 
 export interface GradientFill {
   type: 'linear-gradient' | 'radial-gradient'
+  /** fractions of size: [x0, y0, x1, y1] or [x0, y0, r0, x1, y1, r1] */
   position: number[]
   colorStops: [number, string][]
 }
@@ -33,99 +44,105 @@ export interface QRCode {
   isDark: (row: number, col: number) => boolean
 }
 
-export class QR {
-  static render(config: QRCodeConfig, element: el | HTMLElement | HTMLCanvasElement): void {
-    const settings = this.getDefaultSettings(config)
+type Settings = Required<QRCodeConfig>
 
-    if (element instanceof HTMLCanvasElement) {
-      this.renderToCanvas(element, settings)
-    } else {
-      if (element instanceof el) {
-        element = element.el!
-      }
-      const canvas = this.createCanvas(settings)
-      element.appendChild(canvas)
+// canvases we created, so rendering into the same element again redraws
+const rendered = new WeakMap<HTMLElement, HTMLCanvasElement>()
+
+export class QR {
+  /**
+   * Draw a QR code on a canvas, or on a new canvas inside any other element.
+   * Rendering into the same element again replaces the previous code. Throws if
+   * the text does not fit or the config is invalid.
+   */
+  static render(config: QRCodeConfig, element: el | HTMLElement | HTMLCanvasElement): void {
+    const target = element instanceof el ? element.el : element
+    if (!target) {
+      const query = element instanceof el ? element.query : ''
+      throw new Error(`no element to render QR code into: ${query}`)
+    }
+
+    const settings = this.getSettings(config)
+    // before touching the page, so a failure leaves the last code in place
+    const qr = this.createMinQRCode(settings)
+
+    if (target instanceof HTMLCanvasElement) {
+      this.drawOnCanvas(target, qr, settings)
+      return
+    }
+
+    let canvas = rendered.get(target)
+    if (canvas?.parentNode !== target) {
+      canvas = document.createElement('canvas')
+    }
+    this.drawOnCanvas(canvas, qr, settings)
+    if (canvas.parentNode !== target) {
+      target.appendChild(canvas)
+      rendered.set(target, canvas)
     }
   }
 
-  private static getDefaultSettings(config: QRCodeConfig) {
-    return {
+  private static getSettings(config: QRCodeConfig): Settings {
+    // an explicit undefined means "use the default"
+    const given = Object.fromEntries(
+      Object.entries(config).filter(([, value]) => value !== undefined),
+    ) as unknown as QRCodeConfig
+
+    const settings: Settings = {
       minVersion: 1,
       maxVersion: 40,
-      ecLevel: 'L' as const,
+      ecLevel: 'L',
       left: 0,
       top: 0,
       size: 200,
       fill: '#000',
-      background: null,
+      background: '#fff',
       radius: 0.5,
-      quiet: 0,
-      ...config,
+      quiet: 4,
+      scale: globalThis.devicePixelRatio || 1,
+      label: 'QR code',
+      ...given,
     }
+
+    if (typeof settings.text !== 'string') {
+      throw new Error('QR code text must be a string')
+    }
+    if (!Object.hasOwn(QRErrorCorrectLevel, settings.ecLevel)) {
+      throw new Error(`bad QR code ecLevel: ${settings.ecLevel}`)
+    }
+    settings.quiet = Math.max(0, Math.round(settings.quiet))
+    return settings
   }
 
-  private static createQRCode(
-    text: string,
-    level: string,
-    version: number,
-    quiet: number,
-  ): QRCode | null {
-    try {
-      const qr = new QRCodeGenerator(version, level)
-      qr.addData(text)
-      qr.make()
-
-      const qrModuleCount = qr.getModuleCount()
-      const quietModuleCount = qrModuleCount + 2 * quiet
-
-      const isDark = (row: number, col: number): boolean => {
-        row -= quiet
-        col -= quiet
-
-        if (row < 0 || row >= qrModuleCount || col < 0 || col >= qrModuleCount) {
-          return false
-        }
-        return qr.isDark(row, col)
-      }
-
-      return {
-        text,
-        level,
-        version,
-        moduleCount: quietModuleCount,
-        isDark,
-      }
-    } catch {
-      return null
-    }
-  }
-
-  private static createMinQRCode(
-    text: string,
-    level: string,
-    minVersion: number,
-    maxVersion: number,
-    quiet: number,
-  ): QRCode | null {
-    minVersion = Math.max(1, minVersion)
+  private static createMinQRCode({
+    text,
+    ecLevel,
+    minVersion,
+    maxVersion,
+    quiet,
+  }: Settings): QRCode {
     maxVersion = Math.min(40, maxVersion)
 
-    for (let version = minVersion; version <= maxVersion; version++) {
-      const qr = this.createQRCode(text, level, version, quiet)
-      if (qr) return qr
-    }
-    return null
-  }
+    const bytes = new TextEncoder().encode(text)
 
-  private static drawBackground(
-    qr: QRCode,
-    context: CanvasRenderingContext2D,
-    settings: any,
-  ): void {
-    if (settings.background) {
-      context.fillStyle = settings.background
-      context.fillRect(settings.left, settings.top, settings.size, settings.size)
+    for (let version = Math.max(1, minVersion); version <= maxVersion; version++) {
+      const modules = encode(bytes, version, ecLevel)
+      if (!modules) continue
+
+      const count = modules.length
+      return {
+        text,
+        level: ecLevel,
+        version,
+        moduleCount: count + 2 * quiet,
+        isDark: (row, col) => {
+          row -= quiet
+          col -= quiet
+          return row >= 0 && row < count && col >= 0 && col < count && modules[row][col]
+        },
+      }
     }
+    throw new Error(`text does not fit in a QR code (ecLevel ${ecLevel}, version <= ${maxVersion})`)
   }
 
   private static drawModuleRoundedDark(
@@ -197,7 +214,7 @@ export class QR {
   private static drawModuleRounded(
     qr: QRCode,
     context: CanvasRenderingContext2D,
-    settings: any,
+    rounding: number,
     left: number,
     top: number,
     width: number,
@@ -211,7 +228,7 @@ export class QR {
     const rowB = row + 1
     const colL = col - 1
     const colR = col + 1
-    const radius = Math.floor(Math.min(0.5, Math.max(0, settings.radius)) * width)
+    const radius = Math.floor(Math.min(0.5, Math.max(0, rounding)) * width)
     const center = isDark(row, col)
     const northwest = isDark(rowT, colL)
     const north = isDark(rowT, col)
@@ -222,18 +239,13 @@ export class QR {
     const southwest = isDark(rowB, colL)
     const west = isDark(row, colL)
 
-    const leftRounded = Math.round(left)
-    const topRounded = Math.round(top)
-    const rightRounded = Math.round(right)
-    const bottomRounded = Math.round(bottom)
-
     if (center) {
       this.drawModuleRoundedDark(
         context,
-        leftRounded,
-        topRounded,
-        rightRounded,
-        bottomRounded,
+        left,
+        top,
+        right,
+        bottom,
         radius,
         !north && !west,
         !north && !east,
@@ -243,10 +255,10 @@ export class QR {
     } else {
       this.drawModuleRoundedLight(
         context,
-        leftRounded,
-        topRounded,
-        rightRounded,
-        bottomRounded,
+        left,
+        top,
+        right,
+        bottom,
         radius,
         north && west && northwest,
         north && east && northeast,
@@ -256,104 +268,84 @@ export class QR {
     }
   }
 
-  private static drawModules(qr: QRCode, context: CanvasRenderingContext2D, settings: any): void {
-    const moduleCount = qr.moduleCount
-    const moduleSize = settings.size / moduleCount
+  private static drawModules(
+    qr: QRCode,
+    context: CanvasRenderingContext2D,
+    settings: Settings,
+  ): void {
+    const { left, top, scale } = settings
+    const size = Math.round(settings.size * scale)
+    // whole pixels per module keeps every module the same size, what's left
+    // over is split between the margins
+    const moduleSize = Math.floor(size / qr.moduleCount)
+    const margin = Math.floor((size - moduleSize * qr.moduleCount) / 2)
+    const x = Math.round(left * scale) + margin
+    const y = Math.round(top * scale) + margin
 
     context.beginPath()
-    for (let row = 0; row < moduleCount; row++) {
-      for (let col = 0; col < moduleCount; col++) {
-        const l = settings.left + col * moduleSize
-        const t = settings.top + row * moduleSize
-        const w = moduleSize
-
-        this.drawModuleRounded(qr, context, settings, l, t, w, row, col)
+    for (let row = 0; row < qr.moduleCount; row++) {
+      for (let col = 0; col < qr.moduleCount; col++) {
+        const l = x + col * moduleSize
+        const t = y + row * moduleSize
+        this.drawModuleRounded(qr, context, settings.radius, l, t, moduleSize, row, col)
       }
     }
 
-    this.setFill(context, settings)
+    context.fillStyle = this.getFill(context, settings)
     context.fill()
   }
 
-  private static setFill(context: CanvasRenderingContext2D, settings: any): void {
-    const fill = settings.fill
-    if (typeof fill === 'string') {
-      context.fillStyle = fill
-      return
-    }
+  private static getFill(
+    context: CanvasRenderingContext2D,
+    { fill, left, top, size, scale }: Settings,
+  ): string | CanvasGradient {
+    if (typeof fill === 'string') return fill
 
-    const type = fill.type
-    const position = fill.position
-    const colorStops = fill.colorStops
+    const x = (n: number) => (left + n * size) * scale
+    const y = (n: number) => (top + n * size) * scale
+    const p = fill.position
     let gradient: CanvasGradient
 
-    const absolutePosition = position.map((coordinate: number) =>
-      Math.round(coordinate * settings.size),
-    )
-
-    if (type === 'linear-gradient') {
-      gradient = context.createLinearGradient(
-        absolutePosition[0],
-        absolutePosition[1],
-        absolutePosition[2],
-        absolutePosition[3],
-      )
-    } else if (type === 'radial-gradient') {
-      gradient = context.createRadialGradient(
-        absolutePosition[0],
-        absolutePosition[1],
-        absolutePosition[2],
-        absolutePosition[3],
-        absolutePosition[4],
-        absolutePosition[5],
-      )
+    if (fill.type === 'linear-gradient') {
+      gradient = context.createLinearGradient(x(p[0]), y(p[1]), x(p[2]), y(p[3]))
+    } else if (fill.type === 'radial-gradient') {
+      const r = (n: number) => n * size * scale
+      gradient = context.createRadialGradient(x(p[0]), y(p[1]), r(p[2]), x(p[3]), y(p[4]), r(p[5]))
     } else {
       throw new Error('Unsupported fill')
     }
 
-    colorStops.forEach(([offset, color]: [number, string]) => {
+    for (const [offset, color] of fill.colorStops) {
       gradient.addColorStop(offset, color)
-    })
-
-    context.fillStyle = gradient
+    }
+    return gradient
   }
 
-  private static drawOnCanvas(canvas: HTMLCanvasElement, settings: any): HTMLCanvasElement | null {
-    const qr = this.createMinQRCode(
-      settings.text,
-      settings.ecLevel,
-      settings.minVersion,
-      settings.maxVersion,
-      settings.quiet,
-    )
+  private static drawOnCanvas(canvas: HTMLCanvasElement, qr: QRCode, settings: Settings): void {
+    const { left, top, size, scale, background, label } = settings
+    const pixels = Math.round(size * scale)
+    if (!(pixels >= qr.moduleCount)) {
+      throw new Error(`QR code needs at least ${qr.moduleCount} pixels, size is ${pixels}`)
+    }
 
-    if (!qr) {
-      return null
+    // setting the width also clears the canvas
+    canvas.width = Math.round(left * scale) + pixels
+    canvas.height = Math.round(top * scale) + pixels
+    if (scale !== 1) {
+      canvas.style.width = `${canvas.width / scale}px`
+      canvas.style.height = `${canvas.height / scale}px`
+    }
+    canvas.setAttribute('role', 'img')
+    if (settings.label !== 'QR code' || !canvas.hasAttribute('aria-label')) {
+      canvas.setAttribute('aria-label', label)
     }
 
     const context = canvas.getContext('2d')!
-    this.drawBackground(qr, context, settings)
+    if (background) {
+      context.fillStyle = background
+      context.fillRect(Math.round(left * scale), Math.round(top * scale), pixels, pixels)
+    }
     this.drawModules(qr, context, settings)
-
-    return canvas
-  }
-
-  private static createCanvas(settings: any): HTMLCanvasElement {
-    const canvas = document.createElement('canvas')
-    canvas.width = settings.size
-    canvas.height = settings.size
-    return this.drawOnCanvas(canvas, settings) || canvas
-  }
-
-  private static renderToCanvas(canvas: HTMLCanvasElement, settings: any): void {
-    if (canvas.width !== settings.size || canvas.height !== settings.size) {
-      canvas.width = settings.size
-      canvas.height = settings.size
-    }
-
-    const context = canvas.getContext('2d')!
-    context.clearRect(0, 0, canvas.width, canvas.height)
-    this.drawOnCanvas(canvas, settings)
   }
 }
 

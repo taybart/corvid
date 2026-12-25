@@ -22,6 +22,7 @@ export default defineConfig({
       syntax: 'es2022',
       dts: true,
       source: { entry },
+      output: { minify: true },
       banner: { js: jsBanner, dts: dtsBanner },
     },
     {

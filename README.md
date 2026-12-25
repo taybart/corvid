@@ -156,7 +156,7 @@ Just handle switching automatically
 
 ```js
 import { dom } from '@taybart/corvid'
-import { QR } '@taybart/corvid/qr'
+import { QR } from '@taybart/corvid/qr'
 
 const el = new dom.el('#qr')
 QR.render({
@@ -164,3 +164,8 @@ QR.render({
     size: 200,
 }, el) // can also be regular element query -> document.getElementById('qr')
 ```
+
+Defaults to black on white with the 4 module margin scanners expect. Set
+`background: null` for transparent and `quiet: 0` for no margin. Rendering into
+the same element again replaces the code, and `render` throws if the text does
+not fit.

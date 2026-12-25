@@ -99,6 +99,25 @@ class FakeSocket extends EventTarget {
   }
 }
 
+describe('request auth', () => {
+  const header = (client: request) => client.build().options.headers.Authorization
+
+  // basicAuth used to set the header directly, then build() put the token back
+  test('basicAuth replaces an existing token', () => {
+    const client = new request({ url: 'https://example.test', auth: 'token' })
+    expect(header(client)).toBe('Bearer token')
+    client.basicAuth('user', 'pass')
+    expect(header(client)).toBe('Basic dXNlcjpwYXNz')
+  })
+
+  test('auth replaces basicAuth', () => {
+    const client = new request({ url: 'https://example.test' }).basicAuth('user', 'pass')
+    expect(header(client)).toBe('Basic dXNlcjpwYXNz')
+    client.auth('token')
+    expect(header(client)).toBe('Bearer token')
+  })
+})
+
 describe('websockets', () => {
   beforeEach(() => {
     FakeSocket.all = []

@@ -92,9 +92,7 @@ export class request {
     return this
   }
   basicAuth(username: string, password: string) {
-    const header = `Basic ${btoa(`${username}:${password}`)}`
-    this.log.debug(`adding basic auth header ${header}`)
-    this.opts.headers!.Authorization = header
+    this.opts.auth = { username, password }
     return this
   }
   body(body: Object) {
